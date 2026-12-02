@@ -2,31 +2,24 @@
   "community": "Carillon",
   "city": "Plainfield",
   "state": "Illinois",
-  "report_date": "2026-11-01",
-  "closed_period_start": "2025-11-01",
-  "closed_period_end": "2026-10-31",
+  "report_date": "2026-12-01",
+  "closed_period_start": "2025-12-01",
+  "closed_period_end": "2026-11-30",
   "active_listings": 16,
   "median_active_list_price": 319500.0,
   "average_active_dom": 89.62,
   "pending_contingent_fin_listings": 11,
-  "closed_sales_12_months": 103,
-  "median_sold_price": 315000.0,
-  "aggregate_sale_to_list_percentage": 96.6257,
-  "median_closed_dom": 33.0,
+  "closed_sales_12_months": 95,
+  "median_sold_price": 320000.0,
+  "aggregate_sale_to_list_percentage": 96.7046,
+  "median_closed_dom": 34.0,
   "sale_to_list_basis": "Total Sold Price divided by Total Original List Price for qualifying closed sales.",
-  "latest_complete_month": "2026-10",
-  "latest_month_closed_sales": 8,
-  "latest_month_median_sold_price": 342500.0,
-  "latest_month_sale_to_list_percentage": 95.6024,
-  "latest_month_median_closed_dom": 44.5,
+  "latest_complete_month": "2026-11",
+  "latest_month_closed_sales": 2,
+  "latest_month_median_sold_price": 347500.0,
+  "latest_month_sale_to_list_percentage": 97.8873,
+  "latest_month_median_closed_dom": 17.0,
   "monthly_history": [
-    {
-      "month": "2025-11",
-      "closed_sales": 10,
-      "median_sold_price": 323500.0,
-      "sale_to_original_list_percentage": 96.1457,
-      "median_closed_dom": 22.5
-    },
     {
       "month": "2025-12",
       "closed_sales": 12,
@@ -103,8 +96,15 @@
       "median_sold_price": 342500.0,
       "sale_to_original_list_percentage": 95.6024,
       "median_closed_dom": 44.5
+    },
+    {
+      "month": "2026-11",
+      "closed_sales": 2,
+      "median_sold_price": 347500.0,
+      "sale_to_original_list_percentage": 97.8873,
+      "median_closed_dom": 17.0
     }
   ],
   "inventory_updated": "2026-12-01",
-  "closed_sales_through": "2026-10-31"
+  "closed_sales_through": "2026-11-30"
 }

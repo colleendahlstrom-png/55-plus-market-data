@@ -2,31 +2,24 @@
   "community": "Grand Haven",
   "city": "Romeoville",
   "state": "Illinois",
-  "report_date": "2026-11-01",
-  "closed_period_start": "2025-11-01",
-  "closed_period_end": "2026-10-31",
+  "report_date": "2026-12-01",
+  "closed_period_start": "2025-12-01",
+  "closed_period_end": "2026-11-30",
   "active_listings": 11,
   "median_active_list_price": 309900.0,
   "average_active_dom": 71.36,
   "pending_contingent_fin_listings": 2,
-  "closed_sales_12_months": 41,
-  "median_sold_price": 328000.0,
-  "aggregate_sale_to_list_percentage": 95.9653,
-  "median_closed_dom": 36.0,
+  "closed_sales_12_months": 42,
+  "median_sold_price": 324000.0,
+  "aggregate_sale_to_list_percentage": 95.8209,
+  "median_closed_dom": 34.5,
   "sale_to_list_basis": "Total Sold Price divided by Total Original List Price for qualifying closed sales.",
-  "latest_complete_month": "2026-10",
-  "latest_month_closed_sales": 3,
-  "latest_month_median_sold_price": 360250.0,
-  "latest_month_sale_to_list_percentage": 92.6554,
-  "latest_month_median_closed_dom": 48.0,
+  "latest_complete_month": "2026-11",
+  "latest_month_closed_sales": 2,
+  "latest_month_median_sold_price": 308000.0,
+  "latest_month_sale_to_list_percentage": 95.2087,
+  "latest_month_median_closed_dom": 24.0,
   "monthly_history": [
-    {
-      "month": "2025-11",
-      "closed_sales": 1,
-      "median_sold_price": 389900.0,
-      "sale_to_original_list_percentage": 100.0,
-      "median_closed_dom": 50.0
-    },
     {
       "month": "2025-12",
       "closed_sales": 5,
@@ -103,8 +96,15 @@
       "median_sold_price": 360250.0,
       "sale_to_original_list_percentage": 92.6554,
       "median_closed_dom": 48.0
+    },
+    {
+      "month": "2026-11",
+      "closed_sales": 2,
+      "median_sold_price": 308000.0,
+      "sale_to_original_list_percentage": 95.2087,
+      "median_closed_dom": 24.0
     }
   ],
   "inventory_updated": "2026-12-01",
-  "closed_sales_through": "2026-10-31"
+  "closed_sales_through": "2026-11-30"
 }

@@ -2,31 +2,24 @@
   "community": "Carillon Lakes",
   "city": "Crest Hill",
   "state": "Illinois",
-  "report_date": "2026-11-01",
-  "closed_period_start": "2025-11-01",
-  "closed_period_end": "2026-10-31",
+  "report_date": "2026-12-01",
+  "closed_period_start": "2025-12-01",
+  "closed_period_end": "2026-11-30",
   "active_listings": 10,
   "median_active_list_price": 276900.0,
   "average_active_dom": 56.1,
   "pending_contingent_fin_listings": 2,
-  "closed_sales_12_months": 58,
-  "median_sold_price": 299125.0,
-  "aggregate_sale_to_list_percentage": 97.0657,
-  "median_closed_dom": 21.5,
+  "closed_sales_12_months": 54,
+  "median_sold_price": 297000.0,
+  "aggregate_sale_to_list_percentage": 96.9224,
+  "median_closed_dom": 20.5,
   "sale_to_list_basis": "Total Sold Price divided by Total Original List Price for qualifying closed sales.",
-  "latest_complete_month": "2026-10",
-  "latest_month_closed_sales": 4,
-  "latest_month_median_sold_price": 267000.0,
-  "latest_month_sale_to_list_percentage": 94.3868,
-  "latest_month_median_closed_dom": 34.0,
+  "latest_complete_month": "2026-11",
+  "latest_month_closed_sales": 1,
+  "latest_month_median_sold_price": 255000.0,
+  "latest_month_sale_to_list_percentage": 72.878,
+  "latest_month_median_closed_dom": 60.0,
   "monthly_history": [
-    {
-      "month": "2025-11",
-      "closed_sales": 5,
-      "median_sold_price": 299250.0,
-      "sale_to_original_list_percentage": 93.499,
-      "median_closed_dom": 72.0
-    },
     {
       "month": "2025-12",
       "closed_sales": 5,
@@ -103,8 +96,15 @@
       "median_sold_price": 267000.0,
       "sale_to_original_list_percentage": 94.3868,
       "median_closed_dom": 34.0
+    },
+    {
+      "month": "2026-11",
+      "closed_sales": 1,
+      "median_sold_price": 255000.0,
+      "sale_to_original_list_percentage": 72.878,
+      "median_closed_dom": 60.0
     }
   ],
   "inventory_updated": "2026-12-01",
-  "closed_sales_through": "2026-10-31"
+  "closed_sales_through": "2026-11-30"
 }
