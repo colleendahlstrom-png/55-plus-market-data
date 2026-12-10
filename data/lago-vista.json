@@ -5,9 +5,9 @@
   "report_date": "2026-12-01",
   "closed_period_start": "2025-12-01",
   "closed_period_end": "2026-11-30",
-  "active_listings": 4,
-  "median_active_list_price": 430945.0,
-  "average_active_dom": 80.25,
+  "active_listings": 5,
+  "median_active_list_price": 399900.0,
+  "average_active_dom": 67.0,
   "pending_contingent_fin_listings": 3,
   "closed_sales_12_months": 21,
   "median_sold_price": 375000.0,
@@ -105,6 +105,6 @@
       "median_closed_dom": null
     }
   ],
-  "inventory_updated": "2026-12-07",
+  "inventory_updated": "2026-12-10",
   "closed_sales_through": "2026-11-30"
 }
