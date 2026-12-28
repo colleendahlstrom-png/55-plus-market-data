@@ -96,6 +96,7 @@ The inventory sheet was `ConnectMLS_export (57)` with 114 records. The replaceme
 
 | Meaning | Actual MRED header |
 | --- | --- |
+| Property type | `Prop Type` |
 | Subdivision/community | `Subdivision` |
 | Listing identifier | `MLS #` |
 | Status | `Stat` |
@@ -114,6 +115,14 @@ Before calculating any results, the program checks every qualifying closed sale'
 **This methodology is permanent and may be changed only on your explicit instruction.** The program rejects a settings change that maps original price to any field other than `Orig List Pr`. Every future run validates this field automatically. Sale-to-List % is displayed to **two decimal places** in Excel; JSON retains four decimal places for audit comparisons.
 
 ## Confirmed reporting rules
+
+Keep rental rows in both exports. Daily and monthly reports require the Prop Type column.
+DE and AT remain eligible. RN rentals are excluded from all market metrics before
+price, market time and closing-date checks. A rental alone does not establish sales
+search coverage. Missing or unfamiliar property types and unapproved statuses stop
+the run. A missing price on an active for-sale listing still blocks reporting.
+The monthly listing_review.csv identifies excluded rentals. Guarded daily receipts
+record only the rental count, without listing details.
 
 These rules were confirmed before the initial reports were generated:
 

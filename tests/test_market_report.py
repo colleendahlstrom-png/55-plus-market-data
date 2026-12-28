@@ -15,10 +15,58 @@ class ReportingTests(unittest.TestCase):
         self.settings = json.loads((report.BASE / "settings.json").read_text())
 
     def row(self, mls="1", status="CLSD", community="Carillon", city="Plainfield", closed="2026-09-30"):
-        return dict(mls=mls, status=status, community=community, city=city,
+        return dict(property_type='DE', mls=mls, status=status, community=community, city=city,
                     closed_date=closed, list_price=200000, original_list_price=200000, sold_price=100000, dom=0,
                     street_number=123, street_name="Main", street_suffix="St", unit="B",
                     location="fixture row", source="fixture.xlsx", row=2)
+
+    def test_rental_monthly_exclusion_and_audit(self):
+        import csv
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = self.make_exports(root)
+            for role, name in self.settings['input_files'].items():
+                path = inputs / name
+                wb = openpyxl.load_workbook(path)
+                ws = wb.active
+                headers = [cell.value for cell in ws[1]]
+                for status in (['ACTV','PEND'] if role == 'inventory' else ['CLSD']):
+                    values = dict(zip(headers, [cell.value for cell in ws[2]]))
+                    values.update({'Prop Type':'RN','MLS #':'rent'+status,'List Price':None,
+                                   'Orig List Pr':None,'Sold Pr':None,'MT':None,'Closed Date':None})
+                    ws.append([values[h] for h in headers])
+                wb.save(path)
+                wb.close()
+            out, meta = report.run(inputs, root/'Output', report.BASE/'settings.json', date(2026,10,1))
+            r = json.loads((out/'communities/carillon.json').read_text())
+            self.assertEqual((r['active_listings'],r['pending_contingent_fin_listings'],r['closed_sales_12_months'],
+                              r['latest_month_closed_sales'],r['aggregate_sale_to_list_percentage']), (1,0,1,1,50))
+            self.assertEqual(meta['original_list_price_validation']['qualifying_closed_sales'],1)
+            with (out/'listing_review.csv').open(encoding='utf-8-sig') as f:
+                excluded = [x['mls'] for x in csv.DictReader(f) if x['disposition']=='rental excluded (Prop Type RN)']
+            self.assertCountEqual(excluded,['rentACTV','rentPEND','rentCLSD'])
+
+    def test_rental_only_does_not_suppress_coverage_warnings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = self.make_exports(root)
+            for path in inputs.glob('*.xlsx'):
+                wb = openpyxl.load_workbook(path)
+                ws = wb.active
+                ws.cell(2, [c.value for c in ws[1]].index('Prop Type')+1,'RN')
+                wb.save(path)
+                wb.close()
+            _, meta = report.run(inputs, root/'Output', report.BASE/'settings.json', date(2026,10,1))
+            for role in ('inventory','closed'):
+                self.assertIn(f'Carillon: no matching records in {role} export. Verify search coverage.',meta['warnings'])
+
+    def test_property_type_and_sale_price_fail_closed(self):
+        for code in ('DE','AT','XX',None,''):
+            row = dict(self.row(status='ACTV'),property_type=code,list_price=None)
+            with self.subTest(code=code), self.assertRaisesRegex(report.ReportError,'List Price' if code in ('DE','AT') else 'Prop Type'):
+                report.classify({'inventory':[row]},self.settings,date(2026,12,28))
+        with self.assertRaisesRegex(report.ReportError,'unexpected status'):
+            report.classify({'inventory':[dict(self.row(status='UNKNOWN'),property_type='RN')]},self.settings,date(2026,12,28))
 
     def test_aggregate_is_not_average_of_percentages(self):
         a, b = self.row(), self.row("2")
@@ -247,7 +295,7 @@ class ReportingTests(unittest.TestCase):
             ws.title = "New MRED Sheet"
             ws.append(["Export heading"])
             ws.append(list(self.settings["columns"].values()))
-            ws.append(["Carillon", "123", "ACTV", 0, None, 250000, None, 1, "Main", "St", None, "Plainfield"])
+            ws.append(["Carillon", "123", "ACTV", 0, None, 250000, None, 1, "Main", "St", None, "Plainfield", "DE"])
             wb.save(path)
             rows, info = report.load_rows(path, self.settings["columns"])
             self.assertEqual(len(rows), 1)

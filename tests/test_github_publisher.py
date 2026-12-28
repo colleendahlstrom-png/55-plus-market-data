@@ -61,7 +61,7 @@ class PublisherTests(unittest.TestCase):
             ws = wb.active
             ws.append(list(columns.values()))
             for i, community in enumerate(self.settings['communities']):
-                row = dict(community=community['subdivisions'][0], city=community['city'],
+                row = dict(property_type='DE', community=community['subdivisions'][0], city=community['city'],
                            mls=role + str(i), status='CLSD' if role == 'closed' else 'ACTV',
                            list_price=300000, original_list_price=320000, sold_price=310000,
                            closed_date=date(2026, 9, 15), dom=20, street_number=123,

@@ -181,7 +181,8 @@ def preflight(root, day):
         print(f"Unapproved status {r['status']!r}; Excel row {r['row']}; {r['community']}; {r['city']}; "
               f"MLS {r['mls']}; {engine.property_address(r)}; List Price {r['list_price']}; MT {r['dom']}")
     require(not bad, 'Unapproved MLS status. Review the listing details above; no classification was guessed.')
-    engine.classify({'inventory': rows}, settings, day)
+    _, review = engine.classify({'inventory': rows}, settings, day)
+    return sum(r['disposition'] == 'rental excluded (Prop Type RN)' for r in review)
 
 
 def execute(root, directory, date_text=None, initialize=False, client=None, tester=run_tests):
@@ -230,7 +231,7 @@ def execute(root, directory, date_text=None, initialize=False, client=None, test
                 source = root / 'Input' / 'MRED MLS Active Pending Data.xlsx'
                 source_hash = engine.file_hash(source)
                 receipt['source_fingerprint'] = source_hash
-                preflight(root, day)
+                receipt['excluded_rentals'] = preflight(root, day)
                 receipt['stages'][stage] = 'passed'; save()
                 stage = 'inventory_update'
                 inventory.run_inventory_update(root, day)

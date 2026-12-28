@@ -16,7 +16,8 @@
     "street_name": "Str Name",
     "street_suffix": "Sfx",
     "unit": "Unit #",
-    "city": "City"
+    "city": "City",
+    "property_type": "Prop Type"
   },
   "closed_columns": {
     "original_list_price": "Orig List Pr"

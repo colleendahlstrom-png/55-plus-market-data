@@ -58,6 +58,35 @@ class DailyWorkflowTests(unittest.TestCase):
         self.assertEqual(len(list(self.state.glob('run-*.json'))),2)
         self.assertEqual(json.loads((self.root/'publishing.json').read_text()),{'enabled':False})
 
+    def test_guarded_rental_exclusion_and_private_count(self):
+        real = engine.load_rows
+        def mixed(path,cols):
+            rows,meta = real(path,cols)
+            rows[0]['property_type'] = 'AT'
+            for status,price in [('ACTV',None),('NEW',2000),('PEND',2500)]:
+                rows.append(dict(rows[0],property_type=' rn ',mls='rental-'+status,status=status,list_price=price,dom=900))
+            return rows,meta
+        with patch.object(engine,'load_rows',side_effect=mixed):
+            result=self.run_day()
+        self.assertEqual(result['status'],'success')
+        self.assertEqual(result['excluded_rentals'],3)
+        self.assertNotIn('rental-ACTV',json.dumps(result))
+        for name,content in self.remote.items():
+            expected=json.loads(self.before[name])
+            expected['inventory_updated']='2026-10-31'
+            self.assertEqual(json.loads(content),expected)
+
+    def test_unknown_property_type_blocks_before_writes(self):
+        real=engine.load_rows
+        def altered(path,cols):
+            rows,meta=real(path,cols)
+            rows[0]['property_type']='UNKNOWN'
+            return rows,meta
+        with patch.object(engine,'load_rows',side_effect=altered):
+            self.assertEqual(self.run_day()['status'],'blocked')
+        self.client.commit.assert_not_called()
+        self.assertEqual(daily.public_files(self.root),self.before)
+
     def test_missing_date_stops_and_receipt(self):
         result=self.run_day(None)
         self.assertEqual(result['status'],'blocked');self.client.commit.assert_not_called()

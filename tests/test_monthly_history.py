@@ -15,7 +15,7 @@ class MonthlyHistoryTests(unittest.TestCase):
         self.settings = json.loads((engine.BASE / 'settings.json').read_text())
 
     def sale(self, key, day, sold=100000, original=200000, dom=10):
-        return dict(mls=key, status='CLSD', community='Carillon', city='Plainfield',
+        return dict(property_type='DE', mls=key, status='CLSD', community='Carillon', city='Plainfield',
                     closed_date=day, sold_price=sold, original_list_price=original,
                     list_price=999999, dom=dom, location='test row', source='test', row=2)
 

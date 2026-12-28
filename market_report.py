@@ -173,6 +173,8 @@ def make_lookup(settings):
 
 
 def classify(rows_by_role, settings, as_of):
+    if settings["columns"].get("property_type") != "Prop Type":
+        raise ReportError("The approved property type column must be Prop Type.")
     lookup = make_lookup(settings)
     groups = {key: {normalize(v) for v in values}
               for key, values in settings["statuses"].items()}
@@ -204,7 +206,12 @@ def classify(rows_by_role, settings, as_of):
                 raise ReportError(f"{location}: missing Subdivision or City; community cannot be determined.")
             slug = lookup.get((normalize(row["community"]), normalize(row["city"])))
             reason = "included"
-            if slug is None:
+            property_type = normalize(row.get("property_type"))
+            if property_type not in {"de", "at", "rn"}:
+                raise ReportError(f"{location}: unknown or missing Prop Type {row.get('property_type')!r}. Review the export.")
+            if property_type == "rn":
+                reason = "rental excluded (Prop Type RN)"
+            elif slug is None:
                 reason = "community/city not in configured matches"
             elif group == "closed":
                 closed = closing_date(row["closed_date"], location)
@@ -1198,7 +1205,8 @@ def run(input_dir, output_dir, settings_path, as_of, archive_root=None, inventor
     warnings = []
     for c in settings["communities"]:
         for role in ("inventory", "closed"):
-            if not any(normalize(r["community"]) in {normalize(a) for a in c["subdivisions"]}
+            if not any(normalize(r["property_type"]) != "rn"
+                       and normalize(r["community"]) in {normalize(a) for a in c["subdivisions"]}
                        and normalize(r["city"]) == normalize(c["city"]) for r in rows_by_role[role]):
                 warnings.append(f"{c['name']}: no matching records in {role} export. Verify search coverage.")
     metadata = {
