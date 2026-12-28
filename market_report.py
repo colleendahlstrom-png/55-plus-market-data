@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import os
+import uuid
 from pathlib import Path
 import statistics
 import shutil
@@ -567,6 +569,7 @@ def commit_history(staged_path, history_path, expected_hash):
 
 def import_archive_history(archive_dir):
     """Import an already validated archive without regenerating any market reports."""
+    validate_completed_archive(archive_dir)
     metadata = json.loads((archive_dir / 'run_info.json').read_text())
     audit = metadata['original_list_price_validation']
     if audit['field'] != ORIGINAL_LIST_FIELD or audit['unusable_records'] or audit['fallback_used']:
@@ -586,34 +589,541 @@ def import_archive_history(archive_dir):
     return history, reports
 
 
-def publish_reports(stage, archive_stage, output_dir, archive_dir, history_stage=None, history_hash=None):
-    """Publish complete folders, preserving the previous Output and rolling back on failure."""
-    if archive_dir.exists():
-        raise ReportError(f"WARNING: Archive already exists: {archive_dir}. Nothing was overwritten. "
-                          "Review the existing archive before choosing a different report date.")
-    previous = None
-    archived = False
-    published = False
+MONTHLY_SLUGS = (
+    'carillon', 'carillon-club', 'shorewood-glen', 'carillon-lakes',
+    'grand-haven', 'lincoln-prairie', 'lago-vista', 'teerling-lakes-landings',
+    'liberty-green', 'ashwood-crossing',
+)
+MONTHLY_OUTPUT_PATHS = frozenset(
+    ['market_summary.xlsx', 'listing_review.csv', 'run_info.json'] +
+    [f'{folder}/{slug}.json' for folder in ('communities', 'audit/communities')
+     for slug in MONTHLY_SLUGS])
+
+
+def regular_path(path):
+    """Reject redirection and hard links before any transaction access."""
+    for part in (path, *path.parents):
+        if part.is_symlink() or (hasattr(part, 'is_junction') and part.is_junction()):
+            raise ReportError(f'Linked transaction path: {part}')
+    if path.exists() and path.is_file() and path.stat().st_nlink != 1:
+        raise ReportError(f'Hard-linked transaction file: {path}')
+
+
+def file_access_mask(mask):
+    """Map Windows generic file/directory rights to specific rights."""
+    specific = mask & 0x0fffffff
+    for generic, mapped in ((0x80000000, 0x120089), (0x40000000, 0x120116),
+                            (0x20000000, 0x1200a0), (0x10000000, 0x1f01ff)):
+        if mask & generic:
+            specific |= mapped
+    return specific
+
+
+def semantic_inheritance(parent, child, is_directory, path):
+    """Compare permission meaning, not ACE order/count or inherited flag bytes.
+
+    Scope separates effective rights from rights propagated to descendants.
+    Allow and Deny always remain distinct. Unsupported ACE forms fail closed.
+    """
+    if child['protected']:
+        raise ReportError(f'Inheritance disabled: {path}')
+    if not child['aces']:
+        raise ReportError(f'Empty DACL; inherited grants missing: {path}')
+    expected, actual = {}, {}
+    def add(target, ace, scope):
+        sid = ace['sid']
+        if scope == 'effective':
+            sid = {'S-1-3-0': child['owner'], 'S-1-3-1': child['group']}.get(sid, sid)
+        key = (scope, ace['type'], sid)
+        target[key] = target.get(key, 0) | file_access_mask(ace['mask'])
+    for ace in parent['aces']:
+        flags = ace['flags']
+        if is_directory:
+            if flags & 2:
+                add(expected, ace, 'effective')
+            if not flags & 4:
+                if flags & 1: add(expected, ace, 'objects')
+                if flags & 2: add(expected, ace, 'containers')
+        elif flags & 1:
+            add(expected, ace, 'effective')
+    for ace in child['aces']:
+        flags = ace['flags']
+        if not flags & 16:
+            raise ReportError(f'Unexpected explicit child ACE: {path}; type={ace["type"]}, SID={ace["sid"]}, mask=0x{ace["mask"]:x}')
+        if not flags & 8:
+            add(actual, ace, 'effective')
+        if is_directory:
+            suffix = '-one-level' if flags & 4 else ''
+            if flags & 1: add(actual, ace, 'objects' + suffix)
+            if flags & 2: add(actual, ace, 'containers' + suffix)
+        elif flags & 15:
+            raise ReportError(f'Unexpected file ACE inheritance flags: {path}; flags=0x{flags:x}')
+    if not expected:
+        raise ReportError(f'No applicable inherited parent permissions: {path}')
+    differences = []
+    for key in sorted(set(expected) | set(actual)):
+        missing = expected.get(key, 0) & ~actual.get(key, 0)
+        extra = actual.get(key, 0) & ~expected.get(key, 0)
+        if missing or extra:
+            scope, kind, sid = key
+            differences.append(f'{scope} {"Allow" if kind == 0 else "Deny"} SID={sid} missing=0x{missing:x} unexpected=0x{extra:x}')
+    if differences:
+        raise ReportError(f'Inherited permission difference: {path}; ' + '; '.join(differences))
+
+
+def windows_security(path, check_access=False):
+    """Read a security descriptor and optionally AccessCheck the current token."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    adv = c.WinDLL('advapi32', use_last_error=True)
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    class Mapping(c.Structure):
+        _fields_ = [('read', w.DWORD), ('write', w.DWORD), ('execute', w.DWORD), ('all', w.DWORD)]
+    adv.GetNamedSecurityInfoW.argtypes = [w.LPWSTR, c.c_int, w.DWORD,
+        c.POINTER(c.c_void_p), c.POINTER(c.c_void_p), c.c_void_p, c.c_void_p, c.POINTER(c.c_void_p)]
+    adv.GetSecurityDescriptorControl.argtypes = [c.c_void_p, c.POINTER(w.WORD), c.POINTER(w.DWORD)]
+    adv.GetSecurityDescriptorDacl.argtypes = [c.c_void_p, c.POINTER(w.BOOL), c.POINTER(c.c_void_p), c.POINTER(w.BOOL)]
+    adv.GetAce.argtypes = [c.c_void_p, w.DWORD, c.POINTER(c.c_void_p)]
+    adv.ConvertSidToStringSidW.argtypes = [c.c_void_p, c.POINTER(c.c_void_p)]
+    adv.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
+    adv.DuplicateToken.argtypes = [w.HANDLE, c.c_int, c.POINTER(w.HANDLE)]
+    adv.AccessCheck.argtypes = [c.c_void_p, w.HANDLE, w.DWORD, c.POINTER(Mapping),
+                               c.c_void_p, c.POINTER(w.DWORD), c.POINTER(w.DWORD), c.POINTER(w.BOOL)]
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.LocalFree.argtypes = [c.c_void_p]
+    def fail(condition):
+        raise ReportError(f'{condition}: {path}; Windows error {c.get_last_error()}')
+    def sid_text(sid):
+        text = c.c_void_p()
+        if not sid or not adv.ConvertSidToStringSidW(sid, c.byref(text)):
+            fail('Cannot decode ACL SID')
+        try: return c.wstring_at(text.value)
+        finally: kernel.LocalFree(text)
+    sd, owner, group = c.c_void_p(), c.c_void_p(), c.c_void_p()
+    error = adv.GetNamedSecurityInfoW(str(path), 1, 7, c.byref(owner), c.byref(group), None, None, c.byref(sd))
+    if error:
+        raise ReportError(f'Unreadable security descriptor: {path}; Windows error {error}')
     try:
-        if output_dir.exists():
-            previous_root = archive_dir.parent / "_previous_output"
-            previous_root.mkdir(exist_ok=True)
-            previous = previous_root / f"preserved_{datetime.now():%Y%m%d_%H%M%S_%f}"
-            # Both paths were checked by run(); never move an unchecked computed root.
-            output_dir.rename(previous)
-        archive_stage.rename(archive_dir)
-        archived = True
-        stage.rename(output_dir)
-        published = True
+        control, revision = w.WORD(), w.DWORD()
+        present, defaulted, acl = w.BOOL(), w.BOOL(), c.c_void_p()
+        if not adv.GetSecurityDescriptorControl(sd, c.byref(control), c.byref(revision)):
+            fail('Cannot read security descriptor control')
+        if not adv.GetSecurityDescriptorDacl(sd, c.byref(present), c.byref(acl), c.byref(defaulted)):
+            fail('Cannot inspect DACL')
+        if not present.value or not acl.value:
+            raise ReportError(f'Missing/null DACL: {path}')
+        result = {'protected': bool(control.value & 0x1000), 'owner': sid_text(owner),
+                  'group': sid_text(group), 'aces': [], 'access': {}}
+        for index in range(c.c_ushort.from_address(acl.value + 4).value):
+            ace = c.c_void_p()
+            if not adv.GetAce(acl, index, c.byref(ace)):
+                fail('Cannot inspect ACE')
+            kind = c.c_ubyte.from_address(ace.value).value
+            flags = c.c_ubyte.from_address(ace.value + 1).value
+            size = c.c_ushort.from_address(ace.value + 2).value
+            if kind not in (0, 1) or size < 16 or flags & ~0x1f:
+                raise ReportError(f'Unsupported ACE semantics: {path}; type={kind}, flags=0x{flags:x}')
+            result['aces'].append({'type': kind, 'flags': flags,
+                'mask': c.c_uint32.from_address(ace.value + 4).value,
+                'sid': sid_text(c.c_void_p(ace.value + 8))})
+        if check_access:
+            token, impersonation = w.HANDLE(), w.HANDLE()
+            try:
+                if not adv.OpenProcessToken(kernel.GetCurrentProcess(), 10, c.byref(token)):
+                    fail('Cannot open access-check token')
+                if not adv.DuplicateToken(token, 2, c.byref(impersonation)):
+                    fail('Cannot duplicate access-check token')
+                for label, mask in (('read', 0x120089), ('modify', 0x1301bf)):
+                    mapping = Mapping(0x120089, 0x120116, 0x1200a0, 0x1f01ff)
+                    privileges = c.create_string_buffer(65536)
+                    size, granted, status = w.DWORD(65536), w.DWORD(), w.BOOL()
+                    if not adv.AccessCheck(sd, impersonation, mask, c.byref(mapping), privileges,
+                                           c.byref(size), c.byref(granted), c.byref(status)):
+                        fail('Windows AccessCheck failed')
+                    result['access'][label] = bool(status.value)
+            finally:
+                if impersonation: kernel.CloseHandle(impersonation)
+                if token: kernel.CloseHandle(token)
+        return result
+    finally:
+        kernel.LocalFree(sd)
+
+
+def verify_inherited_permissions(path):
+    """Require semantic inheritance and effective access; never mutate security."""
+    if os.name != 'nt':
+        return
+    child = windows_security(path, check_access=True)
+    parent = windows_security(path.parent)
+    semantic_inheritance(parent, child, path.is_dir(), path)
+    for permission in ('read', 'modify'):
+        if not child['access'].get(permission):
+            raise ReportError(f'Insufficient effective {permission} access (including applicable denies): {path}')
+    if path.is_file():
+        try:
+            with path.open('rb'):
+                pass
+        except OSError as error:
+            raise ReportError(f'Read-only open denied after inheritance check: {path}; {error}') from error
+
+
+def transaction_mkdir(path):
+    regular_path(path)
+    path.mkdir(mode=0o777, exist_ok=True)
+    verify_inherited_permissions(path)
+
+
+def transaction_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+    verify_inherited_permissions(path)
+
+
+def check_monthly_transactions(previous_root):
+    if not previous_root.exists():
+        return
+    for folder in previous_root.glob('preserved_*'):
+        regular_path(folder)
+        journal = folder / 'transaction.json'
+        # New-format snapshots have a unique eight-character suffix. A crash
+        # before the first journal write must not become an invisible transaction.
+        suffix = folder.name.rsplit('_', 1)[-1]
+        if len(suffix) == 8 and all(c in '0123456789abcdef' for c in suffix) and not journal.exists():
+            raise ReportError(f'Unresolved monthly transaction without journal: {folder}')
+        if journal.exists():
+            regular_path(journal)
+            state = json.loads(journal.read_text(encoding='utf-8'))
+            if state.get('status') not in ('complete', 'restored', 'snapshot_failed'):
+                raise ReportError(f'Unresolved monthly transaction: {journal}. Review required.')
+
+
+def verified_snapshot(output, previous_root):
+    check_monthly_transactions(previous_root)
+    transaction_mkdir(previous_root)
+    snapshot = previous_root / f'preserved_{datetime.now():%Y%m%d_%H%M%S_%f}_{uuid.uuid4().hex[:8]}'
+    snapshot.mkdir(mode=0o777)  # exclusive creation; never reuse a snapshot
+    verify_inherited_permissions(snapshot)
+    journal = snapshot / 'transaction.json'
+    transaction_json(journal, {'status': 'preserving'})
+    manifest = {'files': [], 'absent': []}
+    try:
+        for relative in sorted(MONTHLY_OUTPUT_PATHS):
+            source = output / relative
+            regular_path(source)
+            if not source.exists():
+                manifest['absent'].append(relative)
+                continue
+            if not source.is_file():
+                raise ReportError(f'Expected regular Output file: {source}')
+            manifest['files'].append({'path': relative, 'size': source.stat().st_size,
+                                      'sha256': file_hash(source)})
+        for item in manifest['files']:
+            destination = snapshot / item['path']
+            for parent in reversed(destination.parent.relative_to(snapshot).parents):
+                if str(parent) != '.':
+                    transaction_mkdir(snapshot / parent)
+            transaction_mkdir(destination.parent)
+            with (output / item['path']).open('rb') as source, destination.open('xb') as target:
+                shutil.copyfileobj(source, target)
+            verify_inherited_permissions(destination)
+        verify_snapshot(snapshot, manifest)
+        verify_original_output(output, manifest)
+        transaction_json(snapshot / 'preservation_manifest.json', manifest)
+        if json.loads((snapshot / 'preservation_manifest.json').read_text()) != manifest:
+            raise ReportError('Preservation manifest verification failed.')
+        transaction_json(journal, {'status': 'verified'})
+        return snapshot, manifest
+    except Exception:
+        transaction_json(journal, {'status': 'snapshot_failed'})
+        raise
+
+
+def verify_snapshot(snapshot, manifest):
+    paths = [x['path'] for x in manifest['files']] + manifest['absent']
+    if len(paths) != 23 or set(paths) != MONTHLY_OUTPUT_PATHS:
+        raise ReportError('Invalid preservation allowlist.')
+    for item in manifest['files']:
+        p = snapshot / item['path']
+        regular_path(p)
+        if p.stat().st_size != item['size'] or file_hash(p) != item['sha256']:
+            raise ReportError(f'Preservation hash mismatch: {p}')
+
+
+def verify_original_output(output, manifest):
+    for item in manifest['files']:
+        p = output / item['path']
+        if p.stat().st_size != item['size'] or file_hash(p) != item['sha256']:
+            raise ReportError(f'Output changed during preservation: {p}')
+    for relative in manifest['absent']:
+        if (output / relative).exists():
+            raise ReportError(f'Output appeared during preservation: {relative}')
+
+
+def install_monthly_file(source, target):
+    regular_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o777)
+    # Sibling temporary file: replacement is atomic per file, never per directory.
+    temporary = target.with_name('.' + target.name + '.' + uuid.uuid4().hex + '.tmp')
+    try:
+        with source.open('rb') as reader, temporary.open('xb') as writer:
+            shutil.copyfileobj(reader, writer)
+        verify_inherited_permissions(temporary)
+        if file_hash(temporary) != file_hash(source):
+            raise ReportError(f'Installation staging mismatch: {target}')
+        temporary.replace(target)
+        verify_inherited_permissions(target)
+        if file_hash(target) != file_hash(source):
+            raise ReportError(f'Installation verification failed: {target}')
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def restore_monthly_output(output, snapshot, manifest, attempted):
+    verify_snapshot(snapshot, manifest)
+    previous = {x['path']: x for x in manifest['files']}
+    for relative in attempted:
+        if relative in previous:
+            target = output / relative
+            regular_path(target)
+            item = previous[relative]
+            if not (target.is_file() and target.stat().st_size == item['size'] and file_hash(target) == item['sha256']):
+                install_monthly_file(snapshot / relative, target)
+            verify_inherited_permissions(target)
+        elif relative in manifest['absent']:
+            target = output / relative
+            regular_path(target)
+            if target.exists():
+                target.unlink()
+        else:
+            raise ReportError('Rollback path outside allowlist.')
+    verify_original_output(output, manifest)
+    for item in manifest['files']:
+        verify_inherited_permissions(output / item['path'])
+
+
+ARCHIVE_SOURCE_PATHS = frozenset({
+    'source_exports/MRED MLS Active Pending Data.xlsx',
+    'source_exports/MRED Closed Data - Past 12 Mths.xlsx',
+})
+ARCHIVE_PAYLOAD_PATHS = MONTHLY_OUTPUT_PATHS | ARCHIVE_SOURCE_PATHS
+ARCHIVE_DIRECTORIES = frozenset({'communities', 'audit', 'audit/communities', 'source_exports'})
+
+
+def archive_inventory(folder, marker=False):
+    """Inspect only this transaction's archive; reject redirects and extras."""
+    regular_path(folder)
+    files, directories = set(), set()
+    for path in folder.rglob('*'):
+        regular_path(path)
+        relative = path.relative_to(folder).as_posix()
+        if path.is_dir(): directories.add(relative)
+        elif path.is_file(): files.add(relative)
+        else: raise ReportError(f'Unexpected archive object: {path}')
+    expected = ARCHIVE_PAYLOAD_PATHS | ({'archive_manifest.json'} if marker else set())
+    if files != expected or directories != ARCHIVE_DIRECTORIES:
+        raise ReportError('Archive inventory differs from exact 25-payload-file allowlist.')
+
+
+def archive_plan(stage):
+    archive_inventory(stage)
+    return [{'path': relative, 'size': (stage / relative).stat().st_size,
+             'sha256': file_hash(stage / relative)} for relative in sorted(ARCHIVE_PAYLOAD_PATHS)]
+
+
+def verify_archive_payloads(folder, entries):
+    if len(entries) != 25 or {x.get('path') for x in entries} != ARCHIVE_PAYLOAD_PATHS:
+        raise ReportError('Invalid archive manifest payload allowlist.')
+    for item in entries:
+        path = folder / item['path']
+        regular_path(path)
+        if (type(item.get('size')) is not int or item['size'] < 0 or
+                not isinstance(item.get('sha256'), str) or len(item['sha256']) != 64 or
+                path.stat().st_size != item['size'] or file_hash(path) != item['sha256']):
+            raise ReportError(f'Archive payload size/hash mismatch: {path}')
+        verify_inherited_permissions(path)
+
+
+def validate_completed_archive(archive):
+    """New archives require a complete manifest; only the exact approved legacy path is exempt."""
+    regular_path(archive)
+    marker = archive / 'archive_manifest.json'
+    if not marker.exists():
+        if archive.absolute() != (BASE / 'Archive/2026-10-01').absolute():
+            raise ReportError(f'Archive completion manifest missing: {archive}')
+        metadata = json.loads((archive / 'run_info.json').read_text(encoding='utf-8'))
+        audit = metadata.get('original_list_price_validation', {})
+        if (metadata.get('report_date') != '2026-10-01' or
+                audit.get('field') != ORIGINAL_LIST_FIELD or audit.get('unusable_records') != [] or
+                audit.get('fallback_used') is not False):
+            raise ReportError('Approved October legacy archive validation failed.')
+        for name in ('market_summary.xlsx', 'listing_review.csv'):
+            if not (archive / name).is_file(): raise ReportError('Incomplete October legacy archive.')
+        for source in metadata['sources']:
+            path = archive / 'source_exports' / source['file']
+            if path.parent != archive / 'source_exports' or file_hash(path) != source['sha256']:
+                raise ReportError('October legacy source-copy validation failed.')
+        for community in metadata['settings']['communities']:
+            regular_path(archive / 'communities' / (community['slug'] + '.json'))
+            if not (archive / 'communities' / (community['slug'] + '.json')).is_file():
+                raise ReportError('Incomplete October legacy community reports.')
+        return {'status': 'legacy-approved', 'report_date': '2026-10-01'}
+    regular_path(marker)
+    try:
+        manifest = json.loads(marker.read_text(encoding='utf-8'))
+        if (set(manifest) != {'version', 'transaction_id', 'report_date', 'status', 'files'} or
+                manifest['version'] != 1 or manifest['status'] != 'complete' or
+                manifest['report_date'] != archive.name or
+                not isinstance(manifest['transaction_id'], str) or not manifest['transaction_id']):
+            raise ReportError('Archive manifest is incomplete or invalid.')
+        archive_inventory(archive, marker=True)
+        verify_archive_payloads(archive, manifest['files'])
+        verify_inherited_permissions(archive)
+        verify_inherited_permissions(marker)
+        return manifest
+    except (ValueError, KeyError, TypeError) as error:
+        raise ReportError(f'Invalid archive completion manifest: {archive}') from error
+
+
+def object_identity(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def record_archive_object(context, path):
+    entry = {'identity': object_identity(path), 'directory': path.is_dir()}
+    if path.is_file(): entry.update(size=path.stat().st_size, sha256=file_hash(path))
+    context['objects'][path.relative_to(context['path']).as_posix()] = entry
+
+
+def archive_marker(context, manifest, completing=False):
+    folder = context['path']
+    target = folder / 'archive_manifest.json'
+    candidate = folder / ('.archive_manifest.' + uuid.uuid4().hex + '.tmp') if completing else target
+    content = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
+    with candidate.open('xb') as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+    record_archive_object(context, candidate)
+    verify_inherited_permissions(candidate)
+    if candidate.read_bytes() != content: raise ReportError('Archive marker write verification failed.')
+    if completing:
+        if object_identity(target) != context['objects']['archive_manifest.json']['identity']:
+            raise ReportError('Archive marker changed during finalization.')
+        candidate.replace(target)  # individual file only
+        context['objects'].pop(candidate.name)
+        record_archive_object(context, target)
+        context['complete'] = True  # Never clean up a completed/possibly completed archive.
+    verify_inherited_permissions(target)
+    if target.read_bytes() != content: raise ReportError('Archive marker final verification failed.')
+
+
+def finalize_archive(stage, archive, entries, transaction_id, context):
+    context.update(path=archive, created=False, complete=False, objects={})
+    archive.mkdir(mode=0o777)  # exclusive; existing archives are never merged
+    context['created'] = True
+    context['identity'] = object_identity(archive)
+    verify_inherited_permissions(archive)
+    manifest = {'version': 1, 'transaction_id': transaction_id, 'report_date': archive.name,
+                'status': 'incomplete', 'files': entries}
+    archive_marker(context, manifest)
+    for relative in sorted(ARCHIVE_DIRECTORIES, key=lambda x: (x.count('/'), x)):
+        folder = archive / relative
+        folder.mkdir(mode=0o777)
+        record_archive_object(context, folder)
+        verify_inherited_permissions(folder)
+    for item in entries:
+        source, target = stage / item['path'], archive / item['path']
+        if source.stat().st_size != item['size'] or file_hash(source) != item['sha256']:
+            raise ReportError(f'Archive staging changed: {source}')
+        with source.open('rb') as reader, target.open('xb') as writer:
+            shutil.copyfileobj(reader, writer)
+        record_archive_object(context, target)
+        verify_inherited_permissions(target)
+        if target.stat().st_size != item['size'] or file_hash(target) != item['sha256']:
+            raise ReportError(f'Archive installation mismatch: {target}')
+    archive_inventory(archive, marker=True)
+    verify_archive_payloads(archive, entries)
+    manifest['status'] = 'complete'
+    archive_marker(context, manifest, completing=True)
+    validate_completed_archive(archive)
+
+
+def cleanup_incomplete_archive(context):
+    """Remove only proven transaction-owned objects; ambiguity retains evidence."""
+    if not context.get('created'): return
+    folder = context['path']
+    if context.get('complete'):
+        raise ReportError(f'Completed archive retained for review: {folder}')
+    regular_path(folder)
+    if object_identity(folder) != context['identity']:
+        raise ReportError('Archive directory identity changed; cleanup refused.')
+    objects = context['objects']
+    actual = {p.relative_to(folder).as_posix() for p in folder.rglob('*')}
+    if actual != set(objects):
+        raise ReportError('Unproven archive objects present; cleanup refused.')
+    for relative, item in objects.items():
+        path = folder / relative
+        regular_path(path)
+        if object_identity(path) != item['identity'] or path.is_dir() != item['directory']:
+            raise ReportError('Archive object identity changed; cleanup refused.')
+        if not item['directory'] and (path.stat().st_size != item['size'] or file_hash(path) != item['sha256']):
+            raise ReportError('Archive object changed; cleanup refused.')
+    for relative, item in sorted(objects.items(), key=lambda x: x[0].count('/'), reverse=True):
+        path = folder / relative
+        if object_identity(path) != item['identity']: raise ReportError('Archive changed during cleanup.')
+        if item['directory']: path.rmdir()
+        else: path.unlink()
+    folder.rmdir()
+
+
+def publish_reports(stage, archive_stage, output_dir, archive_dir, history_stage=None, history_hash=None):
+    """Verified copy preservation; never rename/move/delete live Output."""
+    for p in (stage, archive_stage, output_dir, archive_dir):
+        regular_path(p)
+    if archive_dir.exists():
+        raise ReportError(f'WARNING: Archive already exists: {archive_dir}')
+    staged = {p.relative_to(stage).as_posix() for p in stage.rglob('*') if p.is_file()}
+    if staged != MONTHLY_OUTPUT_PATHS:
+        raise ReportError('Staged report must contain exactly the 23 monthly-managed files.')
+    for relative in staged:
+        regular_path(stage / relative)
+    entries = archive_plan(archive_stage)
+    snapshot, manifest = verified_snapshot(output_dir, archive_dir.parent / '_previous_output')
+    journal = snapshot / 'transaction.json'
+    attempted, history_committed = [], False
+    archive_context = {}
+    try:
+        verify_original_output(output_dir, manifest)
+        transaction_json(journal, {'status': 'installing', 'attempted': attempted})
+        for relative in sorted(MONTHLY_OUTPUT_PATHS):
+            attempted.append(relative)
+            transaction_json(journal, {'status': 'installing', 'attempted': attempted})
+            install_monthly_file(stage / relative, output_dir / relative)
+        for relative in MONTHLY_OUTPUT_PATHS:
+            if file_hash(output_dir / relative) != file_hash(stage / relative):
+                raise ReportError(f'Installed report mismatch: {relative}')
+        transaction_json(journal, {'status': 'archiving', 'attempted': attempted, 'archive': str(archive_dir)})
+        finalize_archive(archive_stage, archive_dir, entries, snapshot.name, archive_context)
+        validate_completed_archive(archive_dir)
+        transaction_json(journal, {'status': 'history_committing', 'attempted': attempted})
         if history_stage is not None:
             commit_history(history_stage, archive_dir.parent / 'market_history.xlsx', history_hash)
-    except (OSError, ReportError):
-        if published:
-            output_dir.rename(stage)
-        if archived:
-            archive_dir.rename(archive_stage)
-        if previous is not None and previous.exists():
-            previous.rename(output_dir)
+        history_committed = True
+        transaction_json(journal, {'status': 'complete'})
+    except Exception as error:
+        if history_committed:
+            raise ReportError(f'History committed but completion receipt failed; review {journal}: {error}') from error
+        try:
+            transaction_json(journal, {'status': 'recovering', 'error': str(error),
+                'attempted': attempted, 'archive_evidence': {
+                    **archive_context, 'path': str(archive_context.get('path', archive_dir))}})
+            restore_monthly_output(output_dir, snapshot, manifest, attempted)
+            cleanup_incomplete_archive(archive_context)
+            transaction_json(journal, {'status': 'restored', 'error': str(error)})
+        except Exception as recovery_error:
+            raise ReportError(f'Monthly transaction failed: {error}. Recovery requires review: {recovery_error}. Retained snapshot: {snapshot}') from recovery_error
         raise
 
 
@@ -632,6 +1142,7 @@ def run(input_dir, output_dir, settings_path, as_of, archive_root=None, inventor
     if archive_dir.exists():
         raise ReportError(f"WARNING: Archive already exists: {archive_dir}. "
                           "The run was stopped; current and historical reports were not overwritten.")
+    check_monthly_transactions(archive_root / "_previous_output")
     settings = json.loads(settings_path.read_text(encoding="utf-8-sig"))
     if not settings.get("rules_confirmed", False):
         raise ReportError("Reporting rules are not confirmed. Review settings.json before running.")

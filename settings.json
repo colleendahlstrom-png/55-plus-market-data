@@ -25,13 +25,15 @@
     "active": [
       "ACTV",
       "NEW",
-      "PCHG"
+      "PCHG",
+      "RACT"
     ],
     "pending": [
       "A/I",
       "PEND",
       "HC24",
       "HC48",
+      "HC72",
       "HS24",
       "HS48",
       "HS72",

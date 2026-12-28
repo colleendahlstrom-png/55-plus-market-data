@@ -44,14 +44,32 @@ class ReportingTests(unittest.TestCase):
                  self.row("d", "ACTV", "Carillon", "Aurora"),
                  self.row("e", "ACTV", "Shorewood Glen Del Webb", "Shorewood")]
         buckets, review = report.classify({"inventory": rows}, self.settings, date(2026, 10, 1))
-        self.assertEqual(len(buckets["carillon"]["pending"]), 10)
+        self.assertEqual(len(buckets["carillon"]["pending"]), 11)
         self.assertEqual(len(buckets["carillon"]["active"]), 2)
         self.assertEqual(len(buckets["carillon-club"]["active"]), 1)
         self.assertEqual(len(buckets["shorewood-glen"]["active"]), 1)
         self.assertEqual(sum(r["disposition"] != "included" for r in review), 1)
 
+    def test_ract_counts_as_active_including_price_and_dom_not_pending(self):
+        self.assertIn('RACT', self.settings['statuses']['active'])
+        self.assertNotIn('RACT', self.settings['statuses']['pending'])
+        active = dict(self.row('a', status='ACTV'), list_price=200000, dom=10)
+        reactivated = dict(self.row('r', status='RACT'), list_price=600000, dom=50)
+        for rows, count, price, dom in (([active, reactivated], 2, 400000, 30),
+                                       ([reactivated], 1, 600000, 50)):
+            with self.subTest(active_count=count):
+                buckets, _ = report.classify({'inventory': rows}, self.settings, date(2026, 11, 3))
+                result = report.summarize(self.settings['communities'][0], buckets['carillon'], date(2026, 11, 1))
+                self.assertEqual(result['active_listings'], count)
+                self.assertEqual(result['median_active_list_price'], price)
+                self.assertEqual(result['average_active_dom'], dom)
+                self.assertEqual(result['pending_contingent_fin_listings'], 0)
+
     def test_hs72_counts_only_as_pending_not_active_metrics(self):
         self.check_contingency_metrics('HS72')
+
+    def test_hc72_counts_only_as_pending_not_active_metrics(self):
+        self.check_contingency_metrics('HC72')
 
     def test_hs24_counts_only_as_pending_not_active_metrics(self):
         self.check_contingency_metrics('HS24')
@@ -324,21 +342,22 @@ class ReportingTests(unittest.TestCase):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            output, stage, archive_stage = root / 'Output', root / 'stage', root / 'archive-stage'
-            archive_root = root / 'Archive'
-            for path in (output, stage, archive_stage, archive_root):
-                path.mkdir()
-            (output / 'old.txt').write_text('preserve me')
-            original_rename = Path.rename
-            def failing_rename(path, target):
-                if path == stage:
-                    raise PermissionError('Simulated publish failure')
-                return original_rename(path, target)
-            with patch.object(Path, 'rename', failing_rename):
+            inputs = self.make_exports(root)
+            output, _ = report.run(inputs, root / 'Output', report.BASE / 'settings.json', date(2026, 10, 1))
+            original = {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
+            install = report.install_monthly_file
+            count = 0
+            def fail_once(source, target):
+                nonlocal count
+                count += 1
+                if count == 3:
+                    raise PermissionError('Simulated installation failure')
+                return install(source, target)
+            with patch.object(report, 'install_monthly_file', side_effect=fail_once):
                 with self.assertRaises(PermissionError):
-                    report.publish_reports(stage, archive_stage, output, archive_root / '2026-10-01')
-            self.assertEqual((output / 'old.txt').read_text(), 'preserve me')
-            self.assertFalse((archive_root / '2026-10-01').exists())
+                    report.run(inputs, output, report.BASE / 'settings.json', date(2026, 11, 1))
+            self.assertEqual(original, {p: p.read_bytes() for p in output.rglob('*') if p.is_file()})
+            self.assertFalse((root / 'Archive/2026-11-01').exists())
 
     def test_nested_report_paths_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -392,11 +411,14 @@ class ReportingTests(unittest.TestCase):
             before = history.read_bytes()
             current = (output / 'run_info.json').read_bytes()
             with patch.object(report, 'commit_history', side_effect=PermissionError('History open in Excel')):
-                with self.assertRaises(PermissionError):
+                with self.assertRaisesRegex(report.ReportError, 'Completed archive retained'):
                     report.run(inputs, output, report.BASE / 'settings.json', date(2026, 11, 1))
             self.assertEqual(before, history.read_bytes())
             self.assertEqual(current, (output / 'run_info.json').read_bytes())
-            self.assertFalse((root / 'Archive' / '2026-11-01').exists())
+            self.assertTrue((root / 'Archive' / '2026-11-01').exists())
+            report.validate_completed_archive(root / 'Archive/2026-11-01')
+            with self.assertRaisesRegex(report.ReportError, 'Unresolved'):
+                report.check_monthly_transactions(root / 'Archive/_previous_output')
 
     def test_history_date_blocks_run_even_without_dated_archive(self):
         with tempfile.TemporaryDirectory() as directory:

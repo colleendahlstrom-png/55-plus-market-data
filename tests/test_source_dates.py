@@ -48,8 +48,30 @@ class SourceDateTests(unittest.TestCase):
                              {k: v for k, v in before[name].items() if k != 'inventory_updated'})
         self.assertEqual(hashes, {p: engine.file_hash(p) for p in files})
 
+    def test_daily_ract_updates_active_metrics_and_preserves_pending_and_sold(self):
+        before = self.public()
+        from test_market_report import ReportingTests
+        helper = ReportingTests()
+        rows = [dict(helper.row('active', status='ACTV'), list_price=200000, dom=10),
+                dict(helper.row('reactivated', status='RACT'), list_price=600000, dom=50),
+                helper.row('pending', status='HC72')]
+        with patch.object(engine, 'load_rows', return_value=(rows, [])):
+            inventory_update.run_inventory_update(self.root, date(2026, 11, 3))
+        for name, row in self.public().items():
+            expected = dict(before[name])
+            expected.update(active_listings=0, median_active_list_price=None,
+                            average_active_dom=None, pending_contingent_fin_listings=0,
+                            inventory_updated='2026-11-03')
+            if name == 'carillon.json':
+                expected.update(active_listings=2, median_active_list_price=400000,
+                                average_active_dom=30, pending_contingent_fin_listings=1)
+            self.assertEqual(row, expected)
+
     def test_daily_hs72_changes_pending_only(self):
         self.check_daily_contingency('HS72')
+
+    def test_daily_hc72_changes_pending_only(self):
+        self.check_daily_contingency('HC72')
 
     def test_daily_hs24_changes_pending_only(self):
         self.check_daily_contingency('HS24')

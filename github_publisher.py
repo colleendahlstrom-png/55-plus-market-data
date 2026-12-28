@@ -31,6 +31,45 @@ class PublicationError(Exception):
     """Safe message that never includes raw credentials, payloads or API output."""
 
 
+def sanitized_github_diagnostic(stdout='', stderr='', exit_code=None, operation='GitHub API'):
+    """Extract only allowlisted diagnostic facts; never retain raw response text."""
+    text = str(stdout) + '\n' + str(stderr)
+    lower = text.lower()
+    result = {'operation': operation if operation in ('GraphQL', 'authentication', 'GitHub API') else 'GitHub API'}
+    if type(exit_code) is int:
+        result['exit_code'] = exit_code
+    status = re.search(r'HTTP ([1-5][0-9]{2})\b', text)
+    if status:
+        result['http_status'] = int(status.group(1))
+    if any(term in lower for term in ('not defined on', 'undefinedfield', 'unknown field', 'invalid value')):
+        result['category'] = 'request_schema_validation'
+        result['message'] = 'GitHub rejected an invalid GraphQL field or input value.'
+        fields = [name for name in ('CommittableBranch', 'refName', 'branchName', 'expectedHeadOid',
+                                   'CreateCommitOnBranchInput', 'fileChanges')
+                  if re.search(r'\b' + name + r'\b', text)]
+        if fields:
+            result['schema_fields'] = fields
+    elif 'expectedheadoid' in lower or 'head oid' in lower:
+        result.update(category='expected_head_conflict', message='GitHub rejected the expected branch head.')
+    elif 'rate limit' in lower:
+        result.update(category='rate_limit', message='GitHub reported a rate limit.')
+    elif 'protected branch' in lower or 'repository rule' in lower:
+        result.update(category='branch_rules', message='GitHub rejected the request under branch rules.')
+    elif any(term in lower for term in ('bad credentials', 'not accessible', 'permission', 'forbidden')):
+        result.update(category='authentication_or_permission', message='GitHub reported an authentication or permission problem.')
+    else:
+        result.update(category='unclassified_request_failure',
+                      message='GitHub request failed; unrecognized response text was withheld to protect private data.')
+    return result
+
+
+class GitHubRequestError(PublicationError):
+    """Only constructed from allowlisted diagnostic facts, safe for receipts."""
+    def __init__(self, diagnostic):
+        self.diagnostic = diagnostic
+        super().__init__(json.dumps(diagnostic, sort_keys=True))
+
+
 def strict_json(text):
     def pairs(items):
         result = {}
@@ -61,7 +100,10 @@ def validate_public_json(project_root, output, metadata):
         raise PublicationError('Publication is restricted to this project’s Output/communities.')
     folder = output / 'communities'
     reject_link(folder)
-    if set(p.name for p in folder.iterdir()) != set(COMMUNITIES):
+    recovery_names = {slug + '-old.json' for slug in (
+        'carillon', 'carillon-club', 'shorewood-glen', 'carillon-lakes',
+        'grand-haven', 'lincoln-prairie', 'lago-vista')}
+    if set(p.name for p in folder.iterdir()) - recovery_names != set(COMMUNITIES):
         raise PublicationError('Expected exactly the ten approved public JSON files.')
     payloads = {}
     for name in COMMUNITIES:
@@ -121,11 +163,81 @@ def validate_public_payloads(payloads, metadata):
     return payloads, reports
 
 
+# Report-specific approvals; never a general warning bypass. These hashes
+# identify the previously verified November 1 daily-inventory JSON bytes.
+NOVEMBER_ZERO_INVENTORY_APPROVAL = {
+    'liberty-green.json': '1c05ddede29c7002baa293aa45e7b4e7dac383cc2f234b6eb7e4d3bf0fb03437',
+    'ashwood-crossing.json': '30593a4017548ca4f25b62c03fa227a0cf13d80e5451091e70e02b470a5d537d',
+}
+NOVEMBER_COVERAGE_WARNINGS = frozenset({
+    'Liberty Green: no matching records in inventory export. Verify search coverage.',
+    'Ashwood Crossing: no matching records in inventory export. Verify search coverage.',
+})
+
+# User confirmed both searches covered all ten communities through November 30.
+# December 1 only; hashes pin the verified pre-monthly December inventory bytes.
+# Keep the coverage disclosures in current and archived metadata unchanged.
+DECEMBER_ZERO_INVENTORY_APPROVAL = {
+    'liberty-green.json': '65b1f586f02a5ea5e65e4105116aa0155285591264a04be13215525006a67b7b',
+    'ashwood-crossing.json': '6391a7bcc9ece4473b40f9209e1b47c42c69b8c100917dacec5ac08d281d63e1',
+}
+
+
+def validate_monthly_warnings(root, metadata, reports, archive_manifest):
+    import market_report as engine
+    warnings = metadata.get('warnings')
+    if warnings == []:
+        return
+    report_date = metadata.get('report_date')
+    if report_date == '2026-11-01':
+        approved_hashes = NOVEMBER_ZERO_INVENTORY_APPROVAL
+    elif report_date == '2026-12-01':
+        approved_hashes = DECEMBER_ZERO_INVENTORY_APPROVAL
+    else:
+        raise PublicationError('Unapproved monthly validation warnings; publication blocked.')
+    if (not isinstance(warnings, list) or
+            len(warnings) != 2 or any(not isinstance(w, str) for w in warnings) or
+            set(warnings) != NOVEMBER_COVERAGE_WARNINGS):
+        raise PublicationError('Unapproved monthly validation warnings; publication blocked.')
+    transaction_id = archive_manifest.get('transaction_id', '')
+    if not re.fullmatch(r'preserved_[0-9]{8}_[0-9]{6}_[0-9]{6}_[0-9a-f]{8}', transaction_id):
+        raise PublicationError('Approved coverage exception requires a verified monthly snapshot.')
+    snapshot = Path(root) / 'Archive' / '_previous_output' / transaction_id
+    engine.regular_path(snapshot)
+    try:
+        manifest = strict_json((snapshot / 'preservation_manifest.json').read_text(encoding='utf-8'))
+        journal = strict_json((snapshot / 'transaction.json').read_text(encoding='utf-8'))
+        if journal.get('status') != 'complete':
+            raise PublicationError('Monthly snapshot transaction is not complete.')
+        engine.verify_snapshot(snapshot, manifest)
+        zero = {'active_listings': 0, 'pending_contingent_fin_listings': 0,
+                'median_active_list_price': None, 'average_active_dom': None}
+        for name, expected_hash in approved_hashes.items():
+            content = (snapshot / 'communities' / name).read_bytes()
+            if hashlib.sha256(content).hexdigest() != expected_hash:
+                raise PublicationError(f'{name}: validated {report_date} inventory snapshot hash mismatch.')
+            previous = strict_json(content.decode('utf-8'))
+            current = reports[name]
+            for report in (previous, current):
+                if report.get('inventory_updated') != report_date:
+                    raise PublicationError(f'{name}: approved inventory date mismatch.')
+                if (report.get('community'), report.get('city')) != COMMUNITIES[name]:
+                    raise PublicationError(f'{name}: approved coverage community mismatch.')
+                if any(key not in report or report[key] != value or
+                       (value == 0 and value is not None and type(report[key]) is not int)
+                       for key, value in zero.items()):
+                    raise PublicationError(f'{name}: approved zero/null inventory values do not match.')
+            if any(current[key] != previous[key] for key in (*zero, 'inventory_updated')):
+                raise PublicationError(f'{name}: inventory differs from validated snapshot.')
+    except (engine.ReportError, OSError, KeyError, ValueError) as error:
+        raise PublicationError(f'Coverage-exception evidence failed verification: {error}') from error
+
+
 def validate_completion(project_root, output, metadata, payloads, reports):
     """Local-only checks. No archive, audit or history content is sent to GitHub."""
     import market_report as engine
-    if metadata.get('publication_mode') or metadata.get('warnings'):
-        raise PublicationError('Only a completed monthly run without validation warnings may publish.')
+    if metadata.get('publication_mode'):
+        raise PublicationError('Only a completed monthly run may publish.')
     audit = metadata.get('original_list_price_validation', {})
     if (audit.get('field') != 'Orig List Pr' or audit.get('unusable_records') != []
             or audit.get('fallback_used') is not False):
@@ -133,10 +245,17 @@ def validate_completion(project_root, output, metadata, payloads, reports):
     archive = Path(metadata['archive_folder'])
     if not archive.is_dir() or archive.name != metadata['report_date']:
         raise PublicationError('Successful dated archive is required.')
+    if archive.absolute() != (Path(project_root).absolute() / 'Archive' / metadata['report_date']):
+        raise PublicationError('Archive must be in the project dated Archive folder.')
+    try:
+        archive_manifest = engine.validate_completed_archive(archive)
+    except (engine.ReportError, OSError, ValueError) as error:
+        raise PublicationError(f'Archive completion validation failed: {error}') from error
     archived = strict_json((archive / 'run_info.json').read_text(encoding='utf-8'))
     current = strict_json((Path(output) / 'run_info.json').read_text(encoding='utf-8'))
     if archived != metadata or current != metadata:
         raise PublicationError('Current report and archive do not match this completed run.')
+    validate_monthly_warnings(project_root, metadata, reports, archive_manifest)
     if audit.get('qualifying_closed_sales') != sum(r['closed_sales_12_months'] for r in reports.values()):
         raise PublicationError('Closed-sale validation count mismatch.')
     for name, text in payloads.items():
@@ -184,9 +303,9 @@ class GitHubCLI:
         except (OSError, subprocess.TimeoutExpired):
             raise PublicationError('GitHub command failed or timed out; check connection and authentication. If the final update timed out, verify GitHub before retrying.') from None
         if result.returncode:
-            status = re.search(r'HTTP (\d{3})', result.stderr or '')
-            suffix = f' (HTTP {status.group(1)})' if status else ''
-            raise PublicationError('GitHub request failed' + suffix + '; check permissions, branch protection or remote conflicts.')
+            operation = 'GraphQL' if 'graphql' in arguments else 'authentication' if arguments[:1] == ['auth'] else 'GitHub API'
+            raise GitHubRequestError(sanitized_github_diagnostic(
+                result.stdout, result.stderr, result.returncode, operation))
         return strict_json(result.stdout)
 
     def authenticate(self):

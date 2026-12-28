@@ -66,7 +66,13 @@ Every JSON file, including `run_info.json`, includes `report_date` in `YYYY-MM-D
 
 **Existing dated archives are never overwritten.** If you run the same report date again, the program warns you and stops, preserving both the archive and current Output. It does not offer an automatic overwrite option. Review the archive before deciding how to handle a corrected report; do not choose an inaccurate date just to bypass the protection.
 
-`Output` contains only the newest successfully generated reports. Before replacing it, the system preserves its previous contents under `Archive/_previous_output` with a unique timestamp. This also preserves older reports created before dated archives were introduced. Those older reports are not retroactively assigned copies of today's source files. Failed validation warnings are kept outside Output, in `Archive/_validation_warnings`. A publication failure restores the previous Output when possible; no success message is shown unless both the current report and dated archive have been published.
+`Output` holds current reports. Monthly runs never move, rename or delete that directory. Before installation, the program copies and SHA-256 verifies only the 23 monthly-managed paths under a unique `Archive/_previous_output/preserved_<timestamp>_<unique-id>` folder: the ten approved JSON filenames in each of `communities/` and `audit/communities/`, plus `market_summary.xlsx`, `listing_review.csv` and `run_info.json`. `preservation_manifest.json` records relative path, size and hash for existing files, and records absent managed paths separately. Recovery `*-old.json` files and unrelated Output files stay untouched and are not opened or copied. Prior archives and history are outside this Output snapshot.
+
+All existing managed files are hashed before copying, copies are independently verified, and originals are rehashed before installation. Persistent snapshot objects use normal inherited Windows permissions, checked read-only before production writes. The program never repairs ACLs or changes ownership. It installs and verifies individual files, finalizes the new dated archive, then commits staged append-only history with its existing concurrency check.
+
+On failure before history commits, changed files are restored from the verified snapshot and verified again. Only transaction-created managed files recorded as previously absent may be removed. Snapshots and `transaction.json` are retained after recovery. An unresolved transaction blocks later monthly installation pending review; do not delete evidence or rerun blindly. Individual-file replacement is not an atomic whole-report switch: a crash can leave mixed versions needing recovery. A receipt failure after history commits requires review rather than automatic rollback. Failed source-validation warnings remain in `Archive/_validation_warnings`.
+
+Only the seven known original-community `*-old.json` filenames may coexist with current JSONs during publisher directory validation. Their contents are never opened or published. Publication still includes exactly the ten approved current files, and publishing remains disabled.
 
 `listing_review.csv` identifies every source row, its community match, and whether it was included or excluded. Other communities in your exports are expected exclusions. Review this file to catch new subdivision spellings or unexpected city names. `run_info.json` records the source names, worksheets, row counts, SHA-256 fingerprints, settings, reporting period and warnings for that run.
 
@@ -111,8 +117,8 @@ Before calculating any results, the program checks every qualifying closed sale'
 
 These rules were confirmed before the initial reports were generated:
 
-- Active: `ACTV`, `NEW`, `PCHG`.
-- Pending / contingent / FIN combined: `A/I`, `PEND`, `HC24`, `HC48`, `HS24`, `HS48`, `HS72`, `CTGO`, `FIN`, `SS`. `CTGO` means Contingent Other. `HS24`, `HS72` and `CTGO` are excluded from active counts, median active list price and average active DOM.
+- Active: `ACTV`, `NEW`, `PCHG`, `RACT`. `RACT` means Reactivated and is permanently approved as Active: include its listing, List Price and MT in active count, median active list price and average active DOM; exclude it from Pending / Contingent / FIN.
+- Pending / contingent / FIN combined: `A/I`, `PEND`, `HC24`, `HC48`, `HC72`, `HS24`, `HS48`, `HS72`, `CTGO`, `FIN`, `SS`. `CTGO` means Contingent Other. `HC72`, `HS24`, `HS72` and `CTGO` are excluded from active counts, median active list price and average active DOM. HC72 is permanently approved as pending/contingent/FIN.
 - Closed: `CLSD`, with a closing date inside the reporting window.
 - DOM: use `MT`, including valid zero-day observations.
 - Match subdivision **and** city exactly after ignoring capitalization and extra spaces. No partial-name or fuzzy matching is used.
@@ -222,6 +228,36 @@ The approved October enhancement reads the archived October source copies withou
 
 ## Inventory and closed-sales dates
 
+### Guarded daily update and publication
+
+The separately authorized **Run Daily Inventory.cmd** workflow validates, updates all ten current community JSON files, runs the complete test suite, and publishes only when every gate passes. The existing **Run Inventory.cmd** remains local-only. Monthly publishing remains disabled in `publishing.json`; do not turn it on to use the guarded daily command.
+
+1. Replace `Input/MRED MLS Active Pending Data.xlsx` and close it in Excel.
+2. Double-click **Run Daily Inventory.cmd** and enter the confirmed inventory snapshot date as `YYYY-MM-DD`. A blank date is not accepted. This date is your explicit source-date confirmation; file creation/modification timestamps are never used.
+3. Leave the window open until the final report appears. It shows all ten before/after comparisons, review flags, tests, changed files, commit SHA and live verification. The launcher pauses so errors do not disappear.
+
+From PowerShell in the project folder, the equivalent command is:
+
+```powershell
+.\"Run Daily Inventory.cmd" 2026-11-02
+```
+
+Use the actual confirmed snapshot date, not necessarily the example date. Do not run the November 1 update merely as an initialization test.
+
+The guarded path changes only active_listings, median_active_list_price, average_active_dom, pending_contingent_fin_listings and inventory_updated. It keeps all other JSON fields unchanged, processes all ten approved communities, rejects unapproved statuses before writing, and retains HC72, HS72, HS24 and CTGO in the pending group only. It never reads production Archive, recovery files, closed exports or audit records. Tests use temporary fixtures outside the project, including temporary test archives; they do not use the protected production Archive. GitHub mutation tests are mocked.
+
+Publication is restricted to the ten current community filenames under `data/` in `colleendahlstrom-png/55-plus-market-data`, branch `main`. It uses secure GitHub CLI authentication and an atomic expected-head check, without forced branch updates or workspace staging. It verifies the full commit file list, committed bytes, and all ten live raw JSON files. An identical already-published run is a verified no-op. A correction changing fewer than ten files stops for review.
+
+Operational state, locks and run receipts are stored outside the project at `%LOCALAPPDATA%\55-Plus-Market-Data\daily-inventory`. Receipts cover successful, blocked, no-op and post-publication verification outcomes; they contain timestamps, source fingerprint when available, starting/ending SHAs, stages, test results, changed filenames and public metric comparisons. They do not contain MLS listing records or credentials. Unknown-status listing details are displayed in the console only. If the receipt directory itself is unavailable, the workflow stops and reports that it could not save a receipt.
+
+The one-time initialization command is `python -B daily_inventory.py --initialize` (use the project's installed Python runtime). It verifies the approved October 30 baseline `3243333b9cd812017d4f686a825cf215d81ed598`, compares local and remote JSON, runs all tests and verifies live raw files before writing state. It does not update inventory or publish. Existing state cannot be overwritten by initialization.
+
+The baseline pins approved code/configuration/documentation/test fingerprints and test IDs as well as the last verified remote SHA and payload hashes. Unexpected local changes or remote commits stop a run. After a separately approved code or monthly publication, request a reviewed baseline update; never delete or edit state to bypass a gate. A lock left by an interrupted process also requires review.
+
+**DAILY INVENTORY STOPPED — NOTHING PUBLISHED** means no publication was accepted in that run. If local inventory was already updated before a later gate failed, those results remain local and the report lists the files. Do not assume they were published or rerun to bypass the failure. No mapping, source, permission or configuration repair is automatic.
+
+**PUBLISHED — VERIFICATION FAILED — REVIEW REQUIRED** means GitHub accepted a commit but final verification failed. The known SHA is displayed. **PUBLICATION OUTCOME UNKNOWN — REVIEW REQUIRED — DO NOT RETRY** means the request's outcome could not be established. Both conditions retain a pending marker and block subsequent automatic runs. There is no automatic publication retry, forced update or rollback. The existing inventory updater's local write-error restoration remains unchanged.
+
 Public JSON has exactly 23 fields. `inventory_updated` records the inventory refresh date; `closed_sales_through` records the inclusive closed-sales coverage cutoff. Both use YYYY-MM-DD. The cutoff equals `closed_period_end`, even when there were no sales on that day. It is not the last individual sale date.
 
 For the current October baseline these dates are 2026-10-06 and 2026-09-30. Adding them does not recalculate the current reports or change any existing values.
@@ -250,3 +286,41 @@ The three initial additional JSONs use the October 1, 2026 reporting period and 
 Teerling Lakes Landings disclosure: Statistics reflect qualifying MLS records in the supplied reporting period. Builder inventory and direct sales not entered in MLS are not represented. MLS market time does not measure construction duration. New-construction pricing and listing practices may affect comparisons. No calculation adjustment is made.
 
 Publication remains disabled. Normal monthly archive/history completion gates and duplicate-date protection remain required. Recovery copies are never publication payloads; unexpected files in the public folder still block the normal publisher.
+
+
+## Verified dated-archive finalization
+
+Monthly archives are created directly at `Archive/YYYY-MM-DD`; neither Output
+preservation nor archive finalization/rollback moves or renames a directory.
+All contents are generated and validated in staging first. An existing dated
+archive always blocks the run; it is never overwritten or merged.
+
+Each new archive contains exactly 25 payload files: the 23 monthly-managed report
+paths plus `source_exports/MRED MLS Active Pending Data.xlsx` and
+`source_exports/MRED Closed Data - Past 12 Mths.xlsx`. The private
+`archive_manifest.json` is an additional control file, never a public payload.
+It records the transaction ID, report date, each relative path, size and SHA-256.
+It starts as `incomplete`. The program checks the final directory and every file
+for inherited/effective access, exact inventory, size and hash before replacing
+only the manifest file with a verified `complete` version. It then revalidates
+the archive. History cannot commit before these checks pass.
+
+Archive completion means its contents verified; monthly success also requires
+history and the monthly journal to complete. If archive installation fails,
+Output is restored from its verified snapshot and history is not appended.
+An incomplete archive is removed only when the run can prove it created the
+directory and every contained object, with unchanged identities and recorded
+bytes. Unexpected or unproven objects, partial copies, changed objects, or cleanup
+failure cause retention and require review. Cleanup deletes proven files and empty
+directories individually, never by an unrestricted recursive delete. Snapshots
+and transaction evidence remain available. A completed archive is retained if
+history later fails, with the monthly transaction unresolved; do not rerun or
+remove it manually without review.
+
+Archive import and monthly GitHub publication reject incomplete/invalid new
+archives. The only marker-less legacy exception is this project's exact
+`Archive/2026-10-01` location, whose existing validation metadata, source hashes
+and report structure must still pass. A different folder/date does not qualify.
+A marker that exists but is invalid or incomplete never gets the legacy exception.
+All newly generated archives include a complete manifest, including test October
+archives. No existing historical archive is modified to add a marker.
